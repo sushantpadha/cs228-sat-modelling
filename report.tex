@@ -1,0 +1,601 @@
+\documentclass[11pt, a4paper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{listings}
+\usepackage{graphicx}
+\usepackage[x11names]{xcolor}
+\usepackage{mathptmx} % Times font
+
+% --- Document Configuration ---
+% Configure hyperlinks to be black and without borders for a clean, printable look.
+\usepackage[colorlinks=True]{hyperref}
+
+% Configure code listings for a clean, readable presentation.
+\definecolor{codegray}{gray}{0.95}
+\definecolor{codenumbercolor}{gray}{0.5}
+
+\lstdefinestyle{mystyle}{
+    backgroundcolor=\color{codegray},
+    commentstyle=\color{gray}\itshape,
+    keywordstyle=\bfseries,
+    numberstyle=\tiny\color{codenumbercolor},
+    stringstyle=\color{purple},
+    basicstyle=\ttfamily\small,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=left,
+    numbersep=5pt,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2,
+    frame=lines,
+    rulecolor=\color{black},
+}
+\lstset{style=mystyle}
+
+% --- Title Information ---
+\title{
+    \hrule
+    \vspace{0.5em}
+    \textbf{\Large SAT/SMT Solving and Theory-Guided Constraint Reasoning }
+    \vspace{0.5em}
+    \hrule
+}
+\author{Sushant Padha \,|\, \href{mailto:24b1057@iitb.ac.in}{24b1057@iitb.ac.in}}
+\date{September 2025}
+
+\begin{document}
+
+\maketitle
+
+\tableofcontents
+\newpage
+
+\section*{Foreword}
+
+\begin{quote}
+    \textit{The only way to rectify our reasonings is to make them as tangible as those of the Mathematicians, so that we can find our error at a glance, and when there are disputes among persons, we can simply say: Let us calculate.}
+    \par\nobreak\smallskip
+    \hfill --- Gottfried Wilhelm Leibniz
+\end{quote}
+
+\noindent\textit{Part 1} of the project is based on the course assignment for the CS228 course at IIT Bombay. The project was done in teams of two, and I credit Dakshesh\footnote{\href{mailto:24b0990@iitb.ac.in}{24b0990@iitb.ac.in}} for providing the write-up and helping with the code, although all parts were done individually by both of us. \\ \\
+\noindent
+\textit{Part 2} is based on my own interest in exploring the domain of automated reasoning by writing a simple prototype CDCL framework. The goal is to implement theory propagation and conflict driven learning for a simple theory -- linear arithmetic with equality -- as an SMT-style solver. I am covering the theory for this on my own. One of the primary references is online content available from the \href{https://www.cse.iitb.ac.in/~akg/courses/2025-ar/}{CS433: Automated Reasoning} (2025) course offered by Prof. Ashutosh Gupta. Other resources are cited. Additionally I plan on implementing more procedures and gaining familiarity with other common solver frameworks as well.
+
+\newpage
+\section{Part 1 -- SAT Modelling of NP-Hard Problems}
+
+This is based on the course work and the assignment. The task was to write efficient SAT encodings for solving (1) a Sudoku instance and (2) an instance of the Sokoban game. The bonus task was to a minimal NAND gate representation synthesizer based on arbitrary function input as a CNF formula.
+
+\subsection{Question 1: SAT-Based Sudoku Solver}
+
+\subsubsection{Approach Overview}
+The Sudoku puzzle is solved by modeling it as a Boolean satisfiability problem. We define a set of propositional variables that represent the state of each cell in the grid. The rules of Sudoku are then converted into a set of logical constraints over these variables. These constraints in the form of CNFs are fed to a SAT solver. If the formula is satisfiable, the solver returns a model (a satisfying truth assignment), which is then decoded to reconstruct the solved Sudoku grid.
+
+\subsubsection{Variable Encoding}
+
+\paragraph{Propositional Variables}
+We use the variable $x_{i,j,k}$ to represent the proposition that the cell at row $i$ and column $j$ contains the digit $k+1$. The indices $i, j, k$ range from $0$ to $8$ for a standard $9 \times 9$ grid.
+\[
+x_{i,j,k} =
+\begin{cases}
+    \text{True} & \text{if the cell at } (i,j) \text{ contains the value } k+1 \\
+    \text{False} & \text{otherwise}
+\end{cases}
+\]
+
+\paragraph{Mapping Variables to Integers}
+The PySAT library requires propositional variables to be represented by unique non-zero integers. We implement a mapping function, \texttt{get\_hash((i,j,k))}, to convert each variable $x_{i,j,k}$ into a distinct positive integer. The mapping is defined as:
+\[ \text{ID}(i,j,k) = i \cdot 100 + j \cdot 10 + k + 1 \]
+A constant `1` is added because PySAT does not accept `0` as a variable identifier. The inverse function, \texttt{reverse\_hash}, recovers the $(i,j,k)$ tuple from an integer.
+
+\begin{lstlisting}[caption={Variable hashing and reverse-hashing functions from \texttt{q1.py}.}, label=lst:sudoku_hash]
+def get_hash(t):
+    return t[0]*100 + 10*t[1] + t[2]+1
+
+def reverse_hash(n):
+    n -= 1
+    k = n%10
+    n = n//10
+    j = n%10
+    n = n//10
+    i = n%10
+
+    return (i, j, k)
+\end{lstlisting}
+
+\subsubsection{Sudoku Rules as CNF Clauses}
+
+\paragraph{Cell Uniqueness Rule}
+Each cell $(i,j)$ must contain exactly one value from $\{1, ..., 9\}$. This is broken into two parts:
+\begin{enumerate}
+    \item \textbf{At least one value:} For each cell $(i,j)$, it must contain some value $k+1$.
+    \item \textbf{At most one value:} A cell $(i,j)$ cannot contain two different values simultaneously.
+\end{enumerate}
+
+\begin{lstlisting}[caption={Cell uniqueness constraint implementation from \texttt{q1.py}.}, label=lst:sudoku_cell]
+# Checking that each cell has atleast one val
+for i in range(n):
+    for j in range(n):
+        temp = []
+        for l in range(n):
+            temp.append(get_hash((i,j,l)))
+        
+        cnf.append(temp)
+
+# Checking that each cell has a unique val
+for i in range(n):
+    for j in range(n):
+        for k in range(n):
+            for l in range(n):
+                if(k == l):
+                    continue
+                cnf.append([-get_hash((i, j, k)), -get_hash((i, j, l))])
+\end{lstlisting}
+
+\paragraph{Row, Column, and Subgrid Rules}
+Each value must appear at least once in each row, column, and $3 \times 3$ subgrid.
+The implementation for the row and subgrid rules are shown below; the column rule is analogous to the row rule.
+\begin{lstlisting}[caption={Row and Subgrid constraint implementations from \texttt{q1.py}.}, label=lst:sudoku_row_subgrid]
+# Checking that each value occurs in a row
+for i in range(n):
+    for k in range(n):
+        temp_clause = []
+
+        for j in range(n):
+            temp_clause.append(get_hash((i, j, k)))
+
+        cnf.append(temp_clause)
+
+# Checking that each value occurs in a square subgrid
+for i in range(nsqrt):
+    for j in range(nsqrt):
+        for k in range(n):
+            temp_clause = []
+            for ni in range(nsqrt):
+                for nj in range(nsqrt):
+                    temp_clause.append(get_hash((i*nsqrt + ni, j*nsqrt + nj, k)))
+            
+            cnf.append(temp_clause)
+\end{lstlisting}
+
+\paragraph{Initial Puzzle Constraints}
+The pre-filled cells in the initial grid must be respected. For each cell $(i,j)$ containing a non-zero value $v$, we add a unit clause $(x_{i,j,v-1})$.
+
+\begin{lstlisting}[caption={Adding initial puzzle values as unit clauses from \texttt{q1.py}.}, label=lst:sudoku_initial]
+#Forcing initial constraints
+for i in range(n):
+    for j in range(n):
+        if(grid[i][j] == 0):
+            continue
+
+        k = grid[i][j]-1
+
+        cnf.append([get_hash((i, j, k))])
+\end{lstlisting}
+
+
+\subsubsection{Decoding}
+If a solution for the sudoku is found the PySAT module returns a model. It is a list of integers, one for each of the propositional variables used. The variables that are set to true are positive and the rest are negative. By converting the positive variables we solve the Sudoku puzzle at hand.
+
+\subsection{Question 2: SAT-Based Sokoban Solver}
+
+\subsubsection{Approach Overview}
+We define propositional variables to represent the state of the game (player and box positions) at each time step from $t=0$ to $t=T$. We then add clauses that enforce the initial state, valid state transitions, and the final goal state. If the resulting CNF formula is satisfiable, a solution exists within $T$ moves.
+
+\subsubsection{Variable Encoding}
+We define two types of propositional variables. Let the grid be of size $N \times M$, with $B$ boxes and a time limit of $T$.
+\begin{itemize}
+    \item $P_{t,x,y}$: True if the player is at coordinate $(x,y)$ at time $t$.
+    \item $Q_{t,b,x,y}$: True if box $b$ is at coordinate $(x,y)$ at time $t$.
+\end{itemize}
+To ensure unique integer IDs, we partition the integer space. Player variables occupy the first block of IDs, calculated based on the dimensions of the state space ($T, M, N$). Box variables are then assigned IDs with a large offset, ensuring no collisions.
+
+\begin{lstlisting}[caption={Variable encoding schemes from \texttt{q2.py}.}, label=lst:sokoban_vars]
+def var_player(self, x, y, t):
+    """
+    Variable ID for player at (x, y) at time t.
+    """
+    # TODO: Implement encoding scheme
+    # P(t,x,y) = t * M * N  +  x * M  +  y + 1
+    # y varies fastest, t slowest
+    # 0<= y < M, 0<= x < N, 0<= t <= T
+    # 1 <= P <= TMN + (N-1)M + M-1 + 1 = k + 1
+    M,N = self.M, self.N
+    return t*M*N + x*M + y + 1
+
+def var_box(self, b, x, y, t):
+    """
+    Variable ID for box b at (x, y) at time t.
+    """
+    # TODO: Implement encoding scheme
+    # Q(t,x,y) = P_max + 1 + ..(same).. + b*(T+1)*M*N
+    T, M, N = self.T, self.M, self.N
+
+    k = T*M*N + (N-1)*M + (M-1) + 1  # P_max
+
+    return b*(T+1)*M*N + t*M*N + x*M + y + k + 1
+\end{lstlisting}
+
+\subsubsection{Sokoban Rules as CNF Clauses}
+
+\paragraph{Initial and Final State Constraints}
+\begin{itemize}
+    \item \textbf{Initial State ($t=0$):} We add unit clauses to fix the starting positions.
+    \item \textbf{Goal Condition ($t=T$):} At the final time step $T$, every box must be on a goal square.
+\end{itemize}
+\begin{lstlisting}[caption={Initial and final state constraints from \texttt{q2.py}.}, label=lst:sokoban_init_final]
+# 1. Initial conditions
+# player start
+cnf.append([p(*p0, 0)])
+
+# box start
+for b,bij in enumerate(boxes):
+    cnf.append([q(b,*bij, 0)])
+    
+# ...
+
+# 5. Goal conditions
+# every box must be on a goal cell
+# BB
+for b, bij in enumerate(boxes):
+    tmp = []
+    for gij in goals:
+        tmp.append(q(b, *gij, T))
+    cnf.append(tmp)
+\end{lstlisting}
+
+\paragraph{State and Exclusivity Constraints}
+These rules apply at all time steps $t \in \{0..T\}$ and include: (1) an object must exist somewhere, (2) an object cannot be in two places at once, (3) two objects cannot occupy the same cell, and (4) no object can be on a wall.
+
+\begin{lstlisting}[caption={Wall and non-overlap constraints from \texttt{q2.py}.}, label=lst:sokoban_state]
+# wall blocks - NMTB
+for i in range(N):
+    for j in range(M):
+        for t in range(T+1):
+            if (grid[i][j] == '#'):
+                # boxes
+                for b,bij in enumerate(boxes):
+                    cnf.append([-q(b, i, j, t)])
+                # player
+                cnf.append([-p(i, j, t)])
+                
+# 4. Non-overlap constraints
+# NMTBB
+for i in range(N):
+    for j in range(M):
+        for t in range(T+1):
+            for b,bij in enumerate(boxes):
+                cnf.append([-q(b,i,j,t), -p(i,j,t)])
+                for bb,bbij in enumerate(boxes):
+                    if b==bb: continue
+                    cnf.append([-q(b,i,j,t), -q(bb, i, j, t)])
+\end{lstlisting}
+
+
+\paragraph{Transition Constraints (Action Modeling)}
+These clauses define how the state can change from time $t$ to $t+1$.
+\begin{itemize}
+    \item \textbf{Player Movement:} If the player is at $(x,y)$ at time $t$, they can move to an adjacent cell or choose not to move for $t+1$.
+    \item \textbf{Box Pushing:} If the player moves into a cell occupied by a box, the box is pushed to the next cell in the same direction.
+    \item \textbf{Inertia:} An object that is not moved stays in its place.
+\end{itemize}
+\begin{lstlisting}[caption={Movement and box pushing logic from \texttt{q2.py}.}, label=lst:sokoban_transition]
+# 2. Player movement
+for i in range(N):
+    for j in range(M):
+        for t in range(T):
+            tmp = [-p(i,j,t), p(i,j,t+1)] # can stay there
+            for dx,dy in DIRS.values():
+                (ii, jj) = (i+dx, j+dy)
+                if (0 <= ii < N and 0 <= jj < M):
+                    tmp.append(p(ii,jj,t+1))
+            cnf.append(tmp)
+
+# 3. Box movement (push rules)
+for i in range(N):
+    for j in range(M):
+        for t in range(T):
+            for b, bij in enumerate(boxes):
+                cnf.append([-q(b,i,j,t), p(i,j,t+1), q(b, i, j, t+1)])
+
+                for dx,dy in DIRS.values():
+                    ii, jj = i+dx, j+dy
+                    iii, jjj = i+dx+dx, j+dy+dy
+                    
+                    if (iii < 0 or iii >= N or jjj < 0 or jjj >= M):
+                        cnf.append([-p(i, j, t), -q(b, ii, jj, t), -p(ii, jj, t+1)])
+                    else:
+                        cnf.append([-p(i,j,t), -q(b, ii, jj, t), -p(ii, jj, t+1), 
+                                     q(b, iii, jjj, t+1)])
+\end{lstlisting}
+
+\subsubsection{Decoding the Solution}
+If a satisfying model is found, we parse it to find all true player position variables ($P_{t,x,y}$). This allows us to build a map from each time step $t$ to the player's position. By comparing positions at $t$ and $t+1$, we determine the move made. If we find that the player chose to stay we dont add any moves to the list of our current moves.
+
+\begin{lstlisting}[caption={Decoding logic from \texttt{q2.py}.}, label=lst:sokoban_decode]
+def decode(model, encoder):
+    # ... variable setup from encoder ...
+    K = T*M*N + (N-1)*M + (M-1) + 1
+    # ... pinv, qinv functions ...
+
+    player_posns = {}  # map time to position
+    moves = {}  # map time to move
+    for var in model:
+        if (var<0): continue
+        if (var <= K):
+            (i,j,t) = pinv(var)
+            player_posns[t] = (i,j)
+
+            if player_posns.get(t-1):
+                previ, prevj = player_posns[t-1]
+                if (previ == i - 1 and prevj == j): moves[t-1] = 'D'
+                elif (previ == i + 1 and prevj == j): moves[t-1] = 'U'
+                elif (previ == i and prevj == j - 1): moves[t-1] = 'R'
+                elif (previ == i and prevj == j + 1): moves[t-1] = 'L'
+                elif (previ == i and prevj == j): moves[t-1] = 'S'
+        else:
+            pass
+
+    moves_list = []
+    for t in range(T):
+        m = moves.get(t, 'S')
+        if (m != 'S'):
+            moves_list.append(m)
+    
+    return moves_list
+\end{lstlisting}
+
+\subsection{Question 3 (Bonus): Minimal NAND circuit synthesis}
+
+\subsubsection{Approach Overview}
+The goal is to synthesize a combinational logic circuit that implements a given boolean function $f: \{0,1\}^n \to \{0,1\}$, using the minimum number of 2-input NAND gates. The input function is provided as a CNF formula.
+
+This problem is solved using an iterative, SAT-based approach. We formulate a SAT problem that asks, "Does a valid $M$-gate NAND circuit exist that implements $f$?". We then try to solve this for $M=1, 2, 3, \dots$. The first value of $M$ for which the formula is satisfiable (SAT) corresponds to the minimal circuit.
+
+The core of the encoding is to create propositional variables that represent the \textbf{structure} of the circuit (which gate inputs connect to which sources) and then add constraints that enforce the \textbf{behavior} (the circuit's output must match the target function's output for all $2^n$ possible input vectors).
+
+\subsubsection{Vectorized Pre-computation}
+Before encoding, we must know the target function's complete truth table. The input \texttt{cnfspec} is evaluated for all $2^n$ possible input assignments. This is done in a vectorized manner using NumPy by first generating all $2^n$ assignments and then evaluating the CNF on all of them at once.
+
+\begin{lstlisting}[caption={Vectorized evaluation of the input CNF to get the target output vector $F$.}, label=lst:nand_eval]
+def eval_cnf_literals(cnf, lit_arrays):
+    num_vecs = len(next(iter(lit_arrays.values())))
+    out = np.ones(num_vecs, dtype=np.uint8)
+
+    for clause in cnf:
+        clause_val = np.zeros(num_vecs, dtype=np.uint8)
+
+        for lit in clause:
+            var = abs(lit)
+            if lit > 0:
+                clause_val |= lit_arrays[var]
+            else:
+                clause_val |= 1 - lit_arrays[var]
+
+        out &= clause_val
+        if not out.any():
+            return out
+    return out
+\end{lstlisting}
+
+This gives us a "golden" output vector $F$, where $F_x$ is the expected output for input vector $x$. These are fixed as unit clauses in the SAT formula using $F_x$ variables.
+
+\subsubsection{Variable Encoding}
+We define several types of propositional variables:
+\begin{itemize}
+    \item $C_{i,j,k}$: True if the $j$-th input port of gate $i$ is connected to source $k$. A source $k$ can be a primary input $x_k$ (if $k \le n$) or the output of a previous gate $g_{k-n}$ (if $n < k < n+i$). This is the key \textbf{structural} variable.
+    \item $O_{k,x}$: True if the output of source $k$ (an input or a gate) evaluates to 1 for the input assignment $x$. This is a \textbf{value} variable.
+    \item $F_x$: True if the target function's output is 1 for the input assignment $x$. This is a fixed \textbf{target} variable.
+    \item $I_{i,j,x}$: True if the value at the $j$-th input port of gate $i$ is 1 for input $x$. This is an intermediate \textbf{value} variable.
+    \item $SEL_k$: True if the final output of the entire circuit is selected to be the output of source $k$.
+\end{itemize}
+
+\subsubsection{Constraints as CNF Clauses}
+
+\paragraph{Circuit Structure and Symmetry Breaking}
+We must define a valid circuit structure.
+\begin{enumerate}
+    \item \textbf{Connectivity:} Each input port $j$ of a gate $i$ can be connected to at most one source $k$. This is a standard "at-most-one" pairwise encoding:
+    \[ \forall i, j: \forall k_1 \neq k_2: (\neg C_{i,j,k_1} \lor \neg C_{i,j,k_2}) \]
+    \item \textbf{Symmetry Breaking:} To reduce the search space, we add constraints to prevent the solver from finding equivalent, permuted solutions.
+    \begin{itemize}
+        \item \textbf{Lexicographical Ordering:} We enforce an ordering on the connections. If port $j_1$ is connected to source $k_1$, any "later" port $j_2 > j_1$ cannot be connected to a "smaller" source $k_2 < k_1$.
+        \item \textbf{Prefix Constraint:} We force the input ports of a gate to be used in order (e.g., we cannot use port $j=2$ if port $j=1$ is unused). This is encoded as: "if port $j$ is connected to anything, port $j-1$ must also be connected to something."
+    \end{itemize}
+\end{enumerate}
+
+\begin{lstlisting}[caption={Symmetry breaking: Lexicographical and prefix constraints.}, label=lst:nand_symmetry]
+% lexico ordering among ports of gate i
+% C_i_j1_k1 => ~C_i_j2_k2  for all j2>j1, k2<k1
+for idx1 in range(len(port_dom)):
+    j1 = port_dom[idx1]
+    for idx2 in range(idx1+1, len(port_dom)):
+        j2 = port_dom[idx2]
+        for k1 in src_dom:
+            for k2 in src_dom:
+                if k2 < k1:
+                    cnf.append([-C_vars[(i,j1,k1)], -C_vars[(i,j2,k2)]])
+
+% enforce prefix constr in gate inputs:
+% if j1 th input set, all j2<j1 must be as well
+for idx in range(1, len(port_dom)):  % skip j=0
+    j = port_dom[idx]
+    prev_j = port_dom[idx-1]
+    prev_srcdom = [C_vars[(i,prev_j,kk)] for kk in src_dom]
+    for k in src_dom:
+        cnf.append([-C_vars[(i,j,k)]] + prev_srcdom)
+\end{lstlisting}
+
+\paragraph{NAND Gate Semantics}
+This is the core logic that connects the circuit's structure ($C$) to its behavior ($O$) for all $2^n$ input vectors $x$.
+\begin{enumerate}
+    \item \textbf{Input Muxing:} The value $I_{i,j,x}$ at an input port is determined by the source it is connected to. This is a large multiplexer:
+    \[ I_{i,j,x} \iff \bigvee_{k} (C_{i,j,k} \land O_{k,x}) \]
+    Since $C$ ensures at-most-one $k$ is true, this formula correctly propagates the value.
+    \item \textbf{NAND Logic:} The output of the gate $O_{n+i,x}$ is the NAND of all its inputs.
+    \[ O_{n+i,x} \iff \text{NAND}(I_{i,1,x}, \dots, I_{i,P,x}) \]
+    This is encoded in CNF using two implications:
+    \begin{itemize}
+        \item $(\bigwedge_j I_{i,j,x}) \implies \neg O_{n+i,x}$
+        \item $\forall j: (\neg I_{i,j,x}) \implies O_{n+i,x}$
+    \end{itemize}
+\end{enumerate}
+
+\begin{lstlisting}[caption={Encoding the NAND gate semantics and input multiplexing.}, label=lst:nand_semantics]
+% I_i_j_x = OR OVER ALL k ( M_i_j_k_x )
+% where M_i_j_k_x = C_i_j_k AND O_k,x
+% ... (M-variable encoding) ...
+cnf.append([-Iid] + Mids)
+for Mid in Mids:
+    cnf.append([-Mid, Iid])
+
+% encode O_i_x = NAND(I_i_j_x forall j)
+% FORALL j: I_i_j_x OR O_i_x
+% ~I_i_1_x ... OR ~I_i_jmax_x OR ~O_i_x
+cnf.append([-ii for ii in Iids] + [-Oid])
+for Iid in Iids:
+    cnf.append([Iid, Oid])
+\end{lstlisting}
+
+\paragraph{Global Output Selection}
+Finally, we must select one source (from the $n$ inputs and $M$ gates) as the circuit's final output.
+\begin{enumerate}
+    \item We use selector variables $SEL_k$ for $k \in \{1, \dots, n+M\}$.
+    \item \textbf{Exactly-one} $SEL_k$ must be true.
+    \item The \textbf{main constraint} links selection to correctness: if $SEL_k$ is chosen, its output $O_{k,x}$ must match the target function $F_x$ for \emph{all} $2^n$ input vectors $x$.
+    \[ \forall k: \Big( SEL_k \implies \bigwedge_{x=0}^{2^n-1} (O_{k,x} \iff F_x) \Big) \]
+\end{enumerate}
+
+\begin{lstlisting}[caption={Tying the selected output to the target function $F_x$.}, label=lst:nand_selector]
+% Global Output selector: allow the final output to be exactly one source
+% SEL_k == True  => for ALL x_idx: O_vars[(k,x_idx)] == F_vars[x_idx]
+SEL_vars = {}
+sel_list = []
+
+% ... (create SEL_vars) ...
+
+% exactly-one across all sources
+cnf.append(sel_list) % at-least-one
+for idx_a, a in enumerate(sel_list): % at-most-one
+    for b in sel_list[idx_a+1:]:
+        cnf.append([-a, -b])
+
+% tie selection to equality with F_x FOR ALL input vectors
+for x_idx in range(num_vecs):
+    Fx = F_vars[x_idx]
+    for k in range(1, n + M + 1):
+        sid = SEL_vars[k]
+        Ok = O_vars[(k, x_idx)]
+        % if selected then Ok == Fx (for this x_idx)
+        cnf.append([-sid, -Ok, Fx])
+        cnf.append([-sid, Ok, -Fx])
+\end{lstlisting}
+
+\subsubsection{Decoding and Verification}
+Once the solver finds a satisfying model for the smallest $M$:
+\begin{itemize}
+    \item \textbf{Decoding:} The \texttt{decode} function parses the model, finds all true $C_{i,j,k}$ variables to reconstruct the circuit's wiring, and finds the single true $SEL_k$ variable to identify the final output source.
+    \item \textbf{Verification:} A separate function, \texttt{test\_circuit}, simulates the decoded circuit in Python. It iterates through all $2^n$ inputs, computes the circuit's output, and compares it to the golden $F$ vector. This step is crucial to verify that the SAT encoding and the decoder are consistent and the synthesized circuit is correct.
+\end{itemize}
+
+\newpage
+\section{Part 2 -- SMT Solver over Linear Arithmetic}
+\subsection{Objective}
+
+The objective is to design a prototype \textbf{CDCL(T)} framework that integrates propositional conflict-driven clause learning (CDCL) with a lightweight theory solver for \textbf{linear arithmetic with equality}. This involves:
+\begin{itemize}
+    \item Implementing a propositional SAT core using Boolean constraint propagation (BCP), decision heuristics, and clause learning.
+    \item Extending it to handle theory atoms of the form $x - y \le c$ and $x = y$ via a \textbf{theory propagation} and \textbf{theory conflict analysis} layer.
+    \item Integrating both layers into a unified SMT-style search procedure.
+\end{itemize}
+
+\subsection{Theoretical Background}
+
+Before implementation, the following topics are being reviewed from the
+\href{https://www.cse.iitb.ac.in/~akg/courses/2025-ar/}{CS433: Automated Reasoning} course:
+\begin{itemize}
+    \item \textbf{Propositional Satisfiability:} DPLL, CDCL, unit propagation, implication graph, and clause learning.
+    \item \textbf{Satisfiability Modulo Theories:} The DPLL(T) architecture, interface between SAT and theory solvers.
+    \item \textbf{Linear Arithmetic Theory:} Difference logic ($x - y \le c$), equality graphs, and Bellman–Ford–based
+          consistency checking.
+    \item \textbf{Conflict Explanation and Learning:} Generation of theory lemmas to prune infeasible partial assignments.
+\end{itemize}
+
+\subsection{Initial Implementation Plan}
+
+The solver will be structured as follows:
+\begin{enumerate}
+    \item \texttt{SATCore}: A basic CDCL loop with watched literals and clause learning.
+    \item \texttt{TheorySolver}: A simple difference-logic checker using Bellman–Ford for negative-cycle detection.
+    \item \texttt{CDCLT}: Integrates both, invoking the theory solver after each Boolean propagation phase.
+\end{enumerate}
+
+\begin{lstlisting}[language=Python, caption={Boilerplate structure for a minimal CDCL(T) prototype.}]
+class SATCore:
+    def __init__(self, clauses):
+        self.clauses = clauses
+        self.assignments = {}
+        self.decision_level = 0
+
+    def propagate(self):
+        # implement constraint prop
+        pass
+
+    def decide(self):
+        # decision procedure
+        pass
+
+    def analyze_conflict(self, conflict_clause):
+        # learn and backtrack
+        pass
+
+
+class TheorySolver:
+    def __init__(self):
+        self.constraints = []
+
+    def add_constraint(self, c):
+        self.constraints.append(c)
+
+    def check_consistency(self):
+        # simple Bellman–Ford based consistency check
+        return True
+
+
+class CDCLT:
+    def __init__(self, clauses, theory_solver):
+        self.sat = SATCore(clauses)
+        self.theory = theory_solver
+
+    def solve(self):
+        while True:
+            conflict = self.sat.propagate()
+            if conflict:
+                self.sat.analyze_conflict(conflict)
+                continue
+            if self.all_assigned():
+                return "SAT"
+            self.sat.decide()
+            if not self.theory.check_consistency():
+                self.sat.analyze_conflict("theory_conflict")
+
+    def all_assigned(self):
+        # check if all variables assigned
+        return False
+\end{lstlisting}
+
+\subsection{Step 1 -- SAT Core}
+
+\subsection{Step 2 -- Theory Solver}
+
+\subsection{Step 3 -- CDCL(T)}
+
+
+
+\end{document}
